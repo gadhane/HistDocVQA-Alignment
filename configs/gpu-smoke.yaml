@@ -1,0 +1,35 @@
+work_dir: work/gpu-smoke
+seed: 42
+k: 2
+ks:
+- 2
+- 3
+gallery_sizes:
+- 8
+- 12
+permutations: 2
+bootstrap: 20
+primary_readout: last
+layer_fraction: 0.5
+analysis_splits:
+- explore
+- dev
+models:
+- name: qwen3-4b-instruct
+  backend: vlm
+  id: Qwen/Qwen3-VL-4B-Instruct
+  device: cuda
+  dtype: bfloat16
+  layer_step: 2
+  max_pixels: 1048576
+  max_input_tokens: 8192
+  max_new_tokens: 128
+datasets:
+- name: chartqa
+  adapter: chartqa
+  root: datasets/ChartQA/ChartQA_Dataset
+  split: test
+  limit: 12
+  questions_per_instance: 1
+  analysis:
+    numeric_tolerance: true

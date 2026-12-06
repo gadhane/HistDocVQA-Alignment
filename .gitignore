@@ -1,0 +1,44 @@
+# Local environment files and virtual environments
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+!.env.*.example
+!.env.*.sample
+!.env.*.template
+.envrc
+.venv/
+/venv/
+
+# Datasets and experiment outputs
+/data/
+work/
+datasets/
+/output/
+/outputs/
+/results/
+/checkpoints/
+
+# Python bytecode, tooling caches, and coverage
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.cache/
+.coverage
+.coverage.*
+/htmlcov/
+
+# Packaging artifacts
+/build/
+/dist/
+*.egg-info/
+
+# Logs and local editor or OS files
+*.log
+.DS_Store
+Thumbs.db
+*.swp

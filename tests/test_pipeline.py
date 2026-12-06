@@ -1,0 +1,76 @@
+"""Fast deterministic checks; real checkpoint integration is a separate GPU smoke test."""
+import json
+from pathlib import Path
+import numpy as np
+import pytest
+from PIL import Image
+from histalign.metrics import linear_alignment, masked_hsic, gallery_overlap, reference_kernel
+from histalign.behavior import evaluate, anls, equal
+from histalign.data import prepare, image, text, instance, question
+from histalign.util import write_jsonl, source_split
+from histalign.cache import Cache,plan,extract
+from histalign.store import Store
+
+
+def test_geometry():
+    rng=np.random.default_rng(42); x=rng.normal(size=(30,7)); y=x@np.linalg.qr(rng.normal(size=(7,7)))[0]
+    m=linear_alignment(x,y,5)
+    assert m['mnn']==1 and m['cka']==pytest.approx(1) and m['debiased_cka']==pytest.approx(1)
+    if np.isfinite(m['cknna']):assert m['cknna']==pytest.approx(1)
+    shuffled=linear_alignment(x,y[rng.permutation(len(y))],5)
+    assert shuffled['mnn']<.5
+    assert np.isnan(linear_alignment(x,np.ones((30,3)),5)['mnn'])
+
+
+def test_hsic_formula():
+    # Directed masks: verify optimized expression equals the direct matrix expression.
+    rng=np.random.default_rng(1); a=rng.random((8,8)); b=rng.random((8,8));np.fill_diagonal(a,0);np.fill_diagonal(b,0);n=8
+    expected=(np.trace(a@b)+a.sum()*b.sum()/((n-1)*(n-2))-2*(a@b).sum()/(n-2))/(n*(n-3))
+    assert masked_hsic(a,b)==pytest.approx(expected)
+
+
+def test_gallery():
+    rng=np.random.default_rng(4);x=rng.normal(size=(7,4));g=rng.normal(size=(15,4))
+    np.testing.assert_array_equal(gallery_overlap(x,x,g,g,3),np.ones(7))
+
+
+def test_references():
+    a={'kind':'graph','value':{'nodes':{'1':'car','2':'person'},'edges':[['1','2','near']]}}
+    b={'kind':'graph','value':{'nodes':{'b':'person','a':'car'},'edges':[['a','b','near']]}}
+    assert reference_kernel([a,b])[0,1]==pytest.approx(1)
+
+
+def test_answer():
+    assert evaluate('40',['41'],True)[0]==1
+    assert evaluate('40',['41'],False)[0]==0
+    assert anls('cat','cat')==1
+    assert not equal('20%','20',True)
+    assert not equal('-3','3',True)
+
+
+def test_data_manifest_and_cache(tmp_path):
+    p=tmp_path/'page.png';Image.new('RGB',(16,16),'white').save(p)
+    rows=[instance(str(i),'same-page' if i<2 else str(i),{'visual':image(p),'text':text(str(i))},[question('q','What is the number?',str(i),'number')],{'words':{'kind':'text','value':str(i)}}) for i in range(8)]
+    manifest=tmp_path/'rows.jsonl';write_jsonl(manifest,rows)
+    prepared=prepare({'name':'test','adapter':'manifest','path':str(manifest)},tmp_path/'data',42)
+    assert prepared[0]['split']==prepared[1]['split']
+    req=plan(prepared,['E1','E3','E4'],tmp_path/'data',42);cache=Cache(tmp_path/'cache');spec={'name':'test','backend':'mock'};index=tmp_path/'index.jsonl'
+    extract(spec,req,cache,index);s=Store(cache,index)
+    assert s.vector('0','visual','decoder:0:last') is not None
+    assert s.metadata('0','visual','qa','q')['answer'] is not None
+    assert cache.key(spec,prepared[0]['views']['visual'],None)==cache.key(spec,prepared[1]['views']['visual'],None)
+    n=len(list((tmp_path/'cache').rglob('*.npz')));extract(spec,req,cache,index,cache_only=True);assert n==len(list((tmp_path/'cache').rglob('*.npz')))
+    # The mismatch preserves the target question, but sources are disjoint.
+    for r in req:
+        if r['condition']=='mismatch':
+            assert r['question']=='What is the number?'
+            assert prepared[int(r['mismatch_id'])]['source']!=r['source']
+
+
+def test_chartqa_adapter(tmp_path):
+    base=tmp_path/'test';(base/'png').mkdir(parents=True);(base/'tables').mkdir()
+    Image.new('RGB',(40,40),'white').save(base/'png'/'a.png');(base/'tables'/'a.csv').write_text('item,value\nA,10\nB,30\n')
+    (base/'test_human.json').write_text(json.dumps([{'imgname':'a.png','query':'Largest?','label':'B'}]))
+    rows=prepare({'name':'chart','adapter':'chartqa','root':str(tmp_path),'split':'test'},tmp_path/'data',42)
+    assert rows[0]['perturbation']['answers']['negative']==['A']
+    assert rows[0]['views']['table']['value'].startswith('item,value')

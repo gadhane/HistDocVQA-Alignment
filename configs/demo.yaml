@@ -1,0 +1,20 @@
+# Synthetic fixture: only for verifying software, never report as model research.
+work_dir: work/demo
+seed: 42
+k: 5
+ks: [5, 10]
+gallery_sizes: [12, 24]
+permutations: 3
+bootstrap: 30
+layer_fraction: 0.5
+primary_readout: last
+analysis_splits: [explore, dev]
+models:
+  - {name: mock-a, backend: mock}
+  - {name: mock-b, backend: mock}
+datasets:
+  - name: synthetic-chart
+    adapter: demo
+    limit: 32
+    questions_per_instance: 1
+    analysis: {numeric_tolerance: true}
