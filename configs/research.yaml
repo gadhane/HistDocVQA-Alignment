@@ -5,6 +5,11 @@ k: 10
 ks: [5, 10, 20, 50]
 gallery_sizes: [250, 500, 1000]
 permutations: 10
+null_permutations: 50   # shuffled-pairing null per alignment row (E1, E2, E6); min p = 1/51
+gallery_draws: 3        # E0 redraws of each subsampled gallery size
+min_stratum: 30         # E1/E6 strata need at least this many instances
+jackknife_blocks: 20    # source blocks for CKNNA/CKA/RSA standard errors; 0 disables
+min_incremental: 20     # E4 incremental-value model needs this many dev and test samples
 bootstrap: 300
 primary_readout: last
 layer_fraction: 0.5

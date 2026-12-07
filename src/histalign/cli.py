@@ -4,13 +4,16 @@ Use distinct CUDA devices and model filters to parallelize independent workers.
 import argparse
 import logging
 import platform
+import subprocess
 import sys
+import time
 from pathlib import Path
 from importlib.metadata import version,PackageNotFoundError
 import yaml
 from .util import LOG, read_jsonl, write_json, digest, filehash
 from .data import prepare
-from .cache import Cache,plan,extract
+from .cache import Cache,plan,extract,identity
+from .models import PROMPT_VERSION
 from .store import Store
 from .experiments import Experiments
 from .aggregate import compare_checkpoints, independent_encoders
@@ -45,9 +48,22 @@ def resolve_model(spec,root):
     if not sha:raise RuntimeError('Cannot resolve immutable model revision')
     write_json(p,{'id':spec['id'],'requested_revision':rev,'resolved':sha});spec['revision']=sha;return spec
 
+def provenance():
+    """Code, prompt and hardware identity so every result maps to the exact code that made it."""
+    def git(*a):
+        try: return subprocess.run(['git',*a],cwd=Path(__file__).parent,capture_output=True,text=True,check=True).stdout.strip()
+        except (OSError,subprocess.CalledProcessError): return None
+    diff=git('diff','HEAD'); gpus=None
+    try:
+        import torch
+        if torch.cuda.is_available(): gpus=[torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
+    except ImportError: pass
+    # A dirty tree is recorded by diff hash; commit before confirmatory runs.
+    return {'git_commit':git('rev-parse','HEAD'),'git_dirty_hash':digest(diff)[:16] if diff else None,'prompt_version':PROMPT_VERSION,'gpus':gpus}
+
 def main(argv=None):
     p=argparse.ArgumentParser(prog='histalign',description=__doc__);p.add_argument('command',choices=['prepare','extract','analyze','run']);p.add_argument('--config',required=True);p.add_argument('--stage',choices=['core','extended','all'],default='core');p.add_argument('--experiments',help='Comma-separated E0,E1,... overrides stage');p.add_argument('--models',help='Comma-separated model names');p.add_argument('--datasets',help='Comma-separated dataset names');p.add_argument('--device',help='Override device for selected model workers');p.add_argument('--cache-only',action='store_true',help='Do not run missing GPU requests');p.add_argument('--force-prepare',action='store_true');p.add_argument('--run-id',default=None,help='Optional custom output folder name');args=p.parse_args(argv)
-    logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s');cfg=yaml.safe_load(Path(args.config).read_text());exps=selected(args.stage,args.experiments)
+    started=time.time(); logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s');cfg=yaml.safe_load(Path(args.config).read_text());exps=selected(args.stage,args.experiments)
     if not set(exps)<=set(ALL):p.error('Unknown experiment; choose E0–E7')
     root=Path(cfg.get('work_dir','work'));root.mkdir(parents=True,exist_ok=True);seed=cfg.get('seed',42); cfg['seed']=seed
     def filt(items,selection):
@@ -75,8 +91,8 @@ def main(argv=None):
             LOG.error('Model %s unavailable: %s',spec['name'],e);model_errors.append({'model':spec['name'],'error':str(e)})
     if not resolved:
         write_json(root/'model_status.json',{'errors':model_errors});return 1
-    specs=resolved;cache=Cache(root/'cache');tag=args.run_id or digest({'config':cfg,'models':specs,'datasets':ds,'exps':exps,'manifests':{d['name']:filehash(root/'data'/d['name']/'instances.jsonl') for d in ds}})[:12]
-    output=root/'results'/tag;output.mkdir(parents=True,exist_ok=True);write_json(output/'run_manifest.json',{'config':cfg,'models':specs,'datasets':ds,'experiments':exps,'python':sys.version,'platform':platform.platform(),'command':args.command,'run_id':tag})
+    specs=resolved;cache=Cache(root/'cache');tag=args.run_id or digest({'config':cfg,'models':[identity(s) for s in specs],'datasets':ds,'exps':exps,'manifests':{d['name']:filehash(root/'data'/d['name']/'instances.jsonl') for d in ds}})[:12]
+    output=root/'results'/tag;output.mkdir(parents=True,exist_ok=True);write_json(output/'run_manifest.json',{'config':cfg,'models':specs,'datasets':ds,'experiments':exps,'python':sys.version,'platform':platform.platform(),'command':args.command,'run_id':tag,**provenance()})
     # E5 needs content readouts and optional QA even if E4 was not requested.
     plan_exps=list(set(exps)|({'E4'} if 'E5' in exps else set()))
     requests={d['name']:plan(rows[d['name']],plan_exps,root/'data'/d['name'],seed) for d in ds}
@@ -105,7 +121,7 @@ def main(argv=None):
                     errors.extend({'model':spec['name'],'dataset':dn,'experiment':e,'error':v.get('reason')} for e,v in status.items() if v['status']=='error')
             if 'E5' in exps:compare_checkpoints(rows[dn],stores[dn],specs,local,output/dn/'comparison')
             if 'E1' in exps:independent_encoders(rows[dn],stores[dn],specs,local,output/dn/'comparison')
-    write_json(output/'run_status.json',{'errors':errors,'cache_only':args.cache_only or args.command=='analyze','run_id':tag});LOG.info('Outputs: %s',output)
+    write_json(output/'run_status.json',{'errors':errors,'cache_only':args.cache_only or args.command=='analyze','run_id':tag,'elapsed_seconds':round(time.time()-started,1)});LOG.info('Outputs: %s',output)
     return int(bool(errors))
 
 if __name__=='__main__':raise SystemExit(main())

@@ -1,7 +1,6 @@
 """Deterministic answer evaluation; strict text normalization and documented numeric tolerance."""
 import re
 import unicodedata
-from difflib import SequenceMatcher
 
 def norm(x):
     s=unicodedata.normalize('NFKC',str(x)).casefold().strip()

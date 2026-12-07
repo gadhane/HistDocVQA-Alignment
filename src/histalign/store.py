@@ -5,20 +5,17 @@ from .util import read_jsonl
 
 class Store:
     def __init__(self,cache,index):
-        self.cache=cache; self.rows=read_jsonl(index); self.index={(r['id'],r['view'],r['condition'],r['qid']):r for r in self.rows}
-        self.read=lru_cache(maxsize=256)(cache.get)
-    def get(self,id,view,condition='content',qid=''):
-        r=self.index.get((id,view,condition,qid)); return self.read(r['key']) if r else None
+        self.cache=cache; self.rows=read_jsonl(index); self.index={(r['id'],r['view'],r['condition'],r['qid']):r['key'] for r in self.rows}
+        # Cache single (entry, readout) vectors, not whole entries: analyses sweep one readout
+        # across all samples, so this keeps the working set hot without loading every layer.
+        self._vector=lru_cache(maxsize=1<<16)(cache.member); self._meta=lru_cache(maxsize=1<<16)(cache.meta)
     def vector(self,id,view,readout,condition='content',qid=''):
-        entry=self.get(id,view,condition,qid); return entry[0].get(readout) if entry else None
+        key=self.index.get((id,view,condition,qid)); return self._vector(key,readout) if key else None
     def metadata(self,id,view,condition='content',qid=''):
-        entry=self.get(id,view,condition,qid); return entry[1] if entry else {}
+        key=self.index.get((id,view,condition,qid)); return (self._meta(key) or {}) if key else {}
     def readouts(self):
-        names=set()
-        for r in self.rows:
-            if r['condition']=='content':
-                e=self.read(r['key']); names.update(e[0] if e else [])
-                if 'decoder:0:last' in names and any(n.startswith('connector:') for n in names): break
+        # All conditions: question-pooled readouts exist only for question-conditioned inputs.
+        names=set().union(*(self.cache.members(k) for k in set(self.index.values())))
         return sorted(names,key=lambda x:(x.split(':')[0],int(x.split(':')[1]),x.split(':')[2]))
     def paired(self,rows,a,b,ra,rb=None,ca='content',cb='content'):
         X=[]; Y=[]; kept=[]

@@ -1,13 +1,13 @@
 """Fast deterministic checks; real checkpoint integration is a separate GPU smoke test."""
 import json
-from pathlib import Path
 import numpy as np
+import pandas as pd
 import pytest
 from PIL import Image
-from histalign.metrics import linear_alignment, masked_hsic, gallery_overlap, reference_kernel
+from histalign.metrics import linear_alignment, permuted_alignment, kernels, jackknife, masked_hsic, gallery_overlap, reference_kernel
 from histalign.behavior import evaluate, anls, equal
 from histalign.data import prepare, image, text, instance, question
-from histalign.util import write_jsonl, source_split
+from histalign.util import write_jsonl
 from histalign.cache import Cache,plan,extract
 from histalign.store import Store
 
@@ -20,6 +20,27 @@ def test_geometry():
     shuffled=linear_alignment(x,y[rng.permutation(len(y))],5)
     assert shuffled['mnn']<.5
     assert np.isnan(linear_alignment(x,np.ones((30,3)),5)['mnn'])
+
+
+def test_permuted_alignment_matches_recompute():
+    # Permuting precomputed kernels must equal recomputing on shuffled features.
+    rng=np.random.default_rng(3); x=rng.normal(size=(25,6)); y=x+rng.normal(size=(25,6)); p=rng.permutation(25)
+    for std in (False,True):
+        fast=permuted_alignment(x,y,[p],5,std)[0]; slow=linear_alignment(x,y[p],5,std)
+        for m in ('mnn','cknna','cka','debiased_cka','rsa'): assert fast[m]==pytest.approx(slow[m])
+
+
+def test_jackknife():
+    rng=np.random.default_rng(5); x=rng.normal(size=(40,6)); y=x+.5*rng.normal(size=(40,6)); groups=np.repeat(np.arange(20),2)
+    j=jackknife(*kernels(x,y),groups,5,blocks=10); m=linear_alignment(x,y,5)
+    for name in ('cka','rsa','debiased_cka'): assert j[name+'_se']>0 and j[name+'_ci_low']<m[name]<j[name+'_ci_high']
+    assert jackknife(*kernels(x,y),np.zeros(40),5)=={}  # one source: no precision estimate
+
+
+def test_bh_q_values(tmp_path):
+    from histalign.experiments import Experiments
+    df=Experiments.write(type('E',(),{'out':tmp_path})(),'t',{'mnn_p':[.01,.04,.5,None]})
+    assert list(df.mnn_q.round(3)[:3])==[.03,.06,.5] and np.isnan(df.mnn_q[3])
 
 
 def test_hsic_formula():
@@ -60,6 +81,10 @@ def test_data_manifest_and_cache(tmp_path):
     assert s.metadata('0','visual','qa','q')['answer'] is not None
     assert cache.key(spec,prepared[0]['views']['visual'],None)==cache.key(spec,prepared[1]['views']['visual'],None)
     n=len(list((tmp_path/'cache').rglob('*.npz')));extract(spec,req,cache,index,cache_only=True);assert n==len(list((tmp_path/'cache').rglob('*.npz')))
+    # Running on another GPU must reuse the same cache entries.
+    assert cache.key({**spec,'device':'cuda:1'},prepared[0]['views']['visual'],None)==cache.key(spec,prepared[0]['views']['visual'],None)
+    summary=pd.read_csv(index.with_suffix('.summary.csv'))
+    assert summary.ok.sum()==len(req) and summary[['failed','missing','empty_content','empty_question']].sum().sum()==0
     # The mismatch preserves the target question, but sources are disjoint.
     for r in req:
         if r['condition']=='mismatch':
@@ -69,8 +94,10 @@ def test_data_manifest_and_cache(tmp_path):
 
 def test_chartqa_adapter(tmp_path):
     base=tmp_path/'test';(base/'png').mkdir(parents=True);(base/'tables').mkdir()
-    Image.new('RGB',(40,40),'white').save(base/'png'/'a.png');(base/'tables'/'a.csv').write_text('item,value\nA,10\nB,30\n')
+    Image.new('RGB',(40,40),'white').save(base/'png'/'a.png');(base/'tables'/'a.csv').write_text('item,value\nA,10\nB,30\nC,20\n')
     (base/'test_human.json').write_text(json.dumps([{'imgname':'a.png','query':'Largest?','label':'B'}]))
     rows=prepare({'name':'chart','adapter':'chartqa','root':str(tmp_path),'split':'test'},tmp_path/'data',42)
     assert rows[0]['perturbation']['answers']['negative']==['A']
+    # Irrelevant edit swaps min (A) and the largest non-max (C): data changes, answer stays B.
+    p=rows[0]['perturbation']; assert p['answers']['irrelevant']==['B'] and p['pixel_rmse']['irrelevant']>0
     assert rows[0]['views']['table']['value'].startswith('item,value')

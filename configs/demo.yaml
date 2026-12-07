@@ -5,6 +5,10 @@ k: 5
 ks: [5, 10]
 gallery_sizes: [12, 24]
 permutations: 3
+null_permutations: 5
+min_stratum: 8
+jackknife_blocks: 5
+min_incremental: 4
 bootstrap: 30
 layer_fraction: 0.5
 primary_readout: last

@@ -1,7 +1,6 @@
 """Frozen inference adapters. HF imports are lazy so CPU analysis needs no torch.
 The mock adapter is deliberately artificial and used only for software testing.
 """
-import hashlib
 import re
 import numpy as np
 from PIL import Image
@@ -9,6 +8,10 @@ from .util import LOG, digest
 
 SUFFIX='Represent the information above.'
 ANSWER_SUFFIX='Answer briefly using only the provided information. If unavailable, say unknown.'
+# Bump MASK_VERSION whenever token masking, pooling or recorded metadata changes. Prompt text is hashed
+# directly, so editing a suffix also invalidates cached features (see Cache.key).
+MASK_VERSION=2
+PROMPT_VERSION=digest([SUFFIX,ANSWER_SUFFIX,MASK_VERSION])[:16]
 
 def prompt(view, q=None):
     content=[]
@@ -39,7 +42,8 @@ class Mock:
                 out[f'decoder:{l}:{pool}']=v
         # Deliberately non-oracle mock answers.
         ans='ABC'[int(digest([str(x.tolist()),q])[:8],16)%3] if generate else None
-        return out,{'answer':ans,'tokens':len(q.split()) if q else 0,'confidence':None,'depth':4}
+        masks={'content':int(bool(view)),'question':int(bool(q)),'last':1}
+        return out,{'answer':ans,'tokens':len(q.split()) if q else 0,'confidence':None,'depth':4,'mask_counts':masks}
 
 class HFVLM:
     """Standard Transformers image-text-to-text adapter (Qwen / HF InternVL).
@@ -58,6 +62,9 @@ class HFVLM:
         self.model=AutoModelForImageTextToText.from_pretrained(model_id,revision=rev,trust_remote_code=trust,torch_dtype=dtype,attn_implementation=spec.get('attention','sdpa')).to(self.device).eval()
         self.model.requires_grad_(False)
         self.tokenizer=self.processor.tokenizer
+        # Reasoning checkpoints open with <think>: their first-token probability measures nothing.
+        self.thinking=spec.get('thinking','thinking' in model_id.lower())
+        self.think_end=self.tokenizer.convert_tokens_to_ids('</think>') if '</think>' in self.tokenizer.get_vocab() else None
         self.modules=dict(self.model.named_modules()); self.captures={}
         self.hooks=[]
         # Hook names can be configured explicitly. Never invent absent readouts.
@@ -91,6 +98,8 @@ class HFVLM:
                 if im.width*im.height>max_pixels:
                     scale=(max_pixels/(im.width*im.height))**.5; im.thumbnail((max(1,int(im.width*scale)),max(1,int(im.height*scale))))
             kwargs['images']=images
+        # Resolution actually fed to the processor (after downscaling): an E4/E5 covariate.
+        self._sizes=[list(im.size) for im in images]
         batch=self.processor(**kwargs).to(self.device)
         if batch['input_ids'].shape[-1]>self.spec.get('max_input_tokens',8192): raise ValueError('Input exceeds max_input_tokens; no silent truncation')
         return batch
@@ -124,6 +133,10 @@ class HFVLM:
         return {'content':content,'question':question,'last':[len(ids)-1]}
     def extract(self,view,q,generate):
         torch=self.torch; self.captures.clear(); batch=self._inputs(view,q); ids=batch['input_ids'][0]; masks=self._masks(ids,view,q)
+        # An empty span silently drops that pooled readout, so the sample leaves every
+        # analysis using it. Warn here; extraction summaries count these cases.
+        for name,needed in (('content',view),('question',q)):
+            if needed and not masks[name]: LOG.warning('Empty %s mask (%s)',name,(view or {}).get('kind','question'))
         with torch.inference_mode():
             # The top-level model returns all decoder hidden states; logits may be restricted
             # by logits_to_keep on supported architectures, but not assumed for all models.
@@ -137,21 +150,34 @@ class HFVLM:
             for l in layers:
                 for name,idx in masks.items():
                     if idx: out[f'decoder:{l}:{name}']=hs[l][0,idx].float().mean(0).cpu().numpy()
-            conf=float(result.logits[0,-1].float().softmax(-1).max().cpu())
+            # Pre-answer confidence: next-token probability at the end of the prompt.
+            conf=None if self.thinking else float(result.logits[0,-1].float().softmax(-1).max().cpu())
             del hs,result
-            ans=None
-            if generate:
-                # Separate generation; no reference answer or rationale is fed to the model.
-                gen=self.model.generate(**batch,max_new_tokens=self.spec.get('max_new_tokens',128),do_sample=False)
-                ans=self.processor.batch_decode(gen[:,ids.shape[0]:],skip_special_tokens=True)[0].strip()
-        return out,{'answer':ans,'tokens':int(ids.shape[0]),'confidence':conf,'depth':depth,'mask_counts':{k:len(v) for k,v in masks.items()},'answer_may_be_truncated':bool(generate and gen.shape[1]-ids.shape[0]>=self.spec.get('max_new_tokens',128))}
+            gen=self._generate(batch) if generate else {'answer':None,'answer_may_be_truncated':False}
+        return out,{'tokens':int(ids.shape[0]),'confidence':conf,'depth':depth,'mask_counts':{k:len(v) for k,v in masks.items()},'image_size':self._sizes,**gen}
+
+    def _generate(self,batch):
+        """Greedy answer plus answer-token confidences. A logits processor keeps one scalar per
+        step (greedy token log-prob under the decoding distribution) instead of full score tensors.
+        answer_first_prob: first token after </think> (pre-answer for reasoning models).
+        answer_logprob: mean over answer tokens; post-answer, hence a retrospective baseline.
+        """
+        from transformers import LogitsProcessor,LogitsProcessorList
+        steps=[]
+        class Record(LogitsProcessor):
+            def __call__(self,input_ids,scores): steps.append(scores[0].float().log_softmax(-1).max()); return scores
+        n=batch['input_ids'].shape[1]; limit=self.spec.get('max_new_tokens',128)
+        with self.torch.inference_mode():
+            gen=self.model.generate(**batch,max_new_tokens=limit,do_sample=False,logits_processor=LogitsProcessorList([Record()]))
+        seq=gen[0,n:].tolist(); lp=self.torch.stack(steps).cpu().tolist()[:len(seq)] if steps else []
+        start=max((i+1 for i,t in enumerate(seq) if t==self.think_end),default=0); special=set(self.tokenizer.all_special_ids)
+        ans=[l for t,l in zip(seq[start:],lp[start:]) if t not in special]
+        return {'answer':self.processor.batch_decode(gen[:,n:],skip_special_tokens=True)[0].strip(),'answer_may_be_truncated':len(seq)>=limit,
+                'answer_first_prob':float(np.exp(ans[0])) if ans else None,'answer_logprob':float(np.mean(ans)) if ans else None}
 
     def generate_only(self,view,q):
         """Generate missing answers without recomputing cached feature readouts."""
-        batch=self._inputs(view,q); n=batch['input_ids'].shape[1]
-        with self.torch.inference_mode():
-            gen=self.model.generate(**batch,max_new_tokens=self.spec.get('max_new_tokens',128),do_sample=False)
-        return {'answer':self.processor.batch_decode(gen[:,n:],skip_special_tokens=True)[0].strip(),'answer_may_be_truncated':bool(gen.shape[1]-n>=self.spec.get('max_new_tokens',128))}
+        return self._generate(self._inputs(view,q))
 
 class Encoder:
     """Independent frozen encoders for Setting A; no cross-space direct cosine."""

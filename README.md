@@ -80,7 +80,7 @@ uv run histalign run --config configs/research.yaml \
   --models qwen3-4b-instruct --datasets chartqa --experiments E0
 ```
 
-For first GPU smoke test, copy the YAML, reduce ChartQA `limit` to 8–16 and change `work_dir` to a separate smoke directory; verify readout masks, output tokens and errors before the full 500-instance run. GPU jobs are inference only. Model IDs and maximum input/output token budgets are editable. Unavailable readouts are reported, not invented; for an unsupported checkpoint, set its `hooks.vision` / `hooks.connector` to verified `named_modules()` paths. Increase `max_new_tokens` for Thinking or transcription tasks when necessary; inspect `answer_may_be_truncated` in cache metadata.
+For first GPU smoke test, copy the YAML, reduce ChartQA `limit` to 8–16 and change `work_dir` to a separate smoke directory; verify readout masks, output tokens and errors before the full 500-instance run. GPU jobs are inference only. Model IDs and maximum input/output token budgets are editable. Unavailable readouts are reported, not invented; for an unsupported checkpoint, set its `hooks.vision` / `hooks.connector` to verified `named_modules()` paths. Increase `max_new_tokens` for Thinking or transcription tasks when necessary. After extraction, check `results/<run>/indexes/<model>/<dataset>.summary.csv`: per view and condition it counts failed and missing requests, empty content/question masks (which silently remove a sample from analyses using that pooled readout), truncated answers, token counts and input resolution. Truncation and resolution are also columns in the E4 CSVs. Cache keys exclude `device` (workers on different GPUs share one cache) and include a prompt/mask version, so editing a prompt suffix or bumping `MASK_VERSION` in `models.py` re-extracts. `run_manifest.json` records the git commit, a hash of any uncommitted diff, the prompt version and GPU names.
 
 ## 5. Stage 1 — E0–E4
 
@@ -160,14 +160,16 @@ work/research/
 
 | Experiment | Inspect |
 |---|---|
-| E0 | `E0_controls.csv`, `E0_control_summary.png` |
-| E1 | `E1_alignment.csv`, `E1_heatmap.png`, `E1_format_modality.csv`, `comparison/E1_independent_encoders.csv` |
-| E2 | `E2_layers.csv`, `E2_decoder_profiles.csv`, `E2_layer_profiles.png` |
-| E3 | `E3_question.csv`, `E3_controlled_question_effect.png` |
-| E4 | `E4_answers.csv`, `E4_accuracy.csv`, `E4_samples.csv`, `E4_auroc.csv`, `E4_quantiles.csv`, `E4_accuracy_by_alignment_quantile.png` |
-| E5 | `comparison/E5_paired_checkpoints.csv`, `E5_checkpoint_differences.png`, `E5_behavior.csv` |
-| E6 | `E6_alignment.csv`, `E6_samples.csv`, `E6_correct_vs_wrong.csv`, `E6_reasoning_alignment.png` |
-| E7 | `E7_perturbations.csv`, `E7_summary.csv`, `E7_magnitude_matched.csv`, `E7_semantic_sensitivity.png` |
+| E0 | `E0_controls.csv` (every control, k, gallery size/draw, permutation), `E0_null_summary.csv` (matched vs empirical chance: mean/SD/95th pct, z, `matched_p`, `self_ok`), `E0_control_summary.png` |
+| E1 | `E1_alignment.csv` (`population`: common / pairwise / stratum, with nulls), `E1_local.csv` (per-sample local mNN), `E1_heatmap.png`, `E1_format_modality.csv`, `comparison/E1_independent_encoders.csv` |
+| E2 | `E2_layers.csv` (incl. vision/connector vs decoder cross-readouts), `E2_decoder_profiles.csv` (`mnn_above_null`), `E2_layer_profiles.png` (dashed: null 95th pct) |
+| E3 | `E3_question.csv` (every decoder layer; `last` pool ΔA with mNN CI, `question` pool gap; controls vs matched), `E3_controlled_question_effect.png`, `E3_layer_profiles.png` |
+| E4 | `E4_answers.csv`, `E4_accuracy.csv`, `E4_dev_layers.csv` (dev AUROC per layer, for locking the readout), `E4_samples.csv` (dev and test), `E4_auroc.csv` (test only; CI, Cliff's δ, `auc_pro_*` prospective and `auc_retro_*` retrospective baselines), `E4_incremental.csv` (baseline vs baseline+alignment logistic model, fit on dev, ΔAUROC on test with CI), `E4_consistency.csv` (incl. consistent-wrong), `E4_quantiles.csv`, `E4_accuracy_by_alignment_quantile.png` |
+| E5 | `comparison/E5_paired_checkpoints.csv` (all metrics), `E5_checkpoint_differences.png`, `E5_behavior.csv`, `E5_accuracy.csv` |
+| E6 | `E6_alignment.csv` (nulls, jackknife CIs, correctness AUROC with CI; `stratum_by` all / task / final_operation / answer_type), `E6_samples.csv`, `E6_correct_vs_wrong.csv`, `E6_reasoning_alignment.png` |
+| E7 | `E7_perturbations.csv` (x+, x−, and irrelevant x0 edits; answer flips), `E7_summary.csv` / `E7_magnitude_matched.csv` (S and `ranking_irrelevant` with CI and sign-test p, flip rates, per pool), `E7_semantic_sensitivity.png` |
+
+Alignment rows with a shuffled-pairing null add `<metric>_null`, `<metric>_null95` and `<metric>_p` for mNN, CKNNA, CKA and RSA (`null_permutations` draws, permuted within strata). mNN confidence intervals bootstrap per-sample scores by source, conditional on the fitted neighbourhoods. CKNNA, CKA, debiased CKA and RSA get `<metric>_se` / `_ci_low` / `_ci_high` from a grouped delete-a-block jackknife over sources (`jackknife_blocks`); whole sources are removed, never duplicated. Every `*_p` column gets a Benjamini–Hochberg `*_q` within its CSV. Reasoning checkpoints (model id containing `thinking`, or `thinking: true`) get `confidence: null`; generation records `answer_first_prob` (first token after `</think>`) and `answer_logprob` (mean answer-token log-probability, retrospective).
 
 Open `experiment_status.json` for each model/dataset and `E5_status.json` for comparisons. Empty outputs mean unavailable data/readouts, not zero alignment. See `IDEA.md` for methodology and implementation limitations.
 

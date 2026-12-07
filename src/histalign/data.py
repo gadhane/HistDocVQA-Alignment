@@ -47,8 +47,8 @@ def table_views(rows, folder, ident):
 
 def edit_magnitudes(views):
     # Compare identical-size raster renderings; record nuisance magnitude, not claim perfect matching.
-    arrays=[np.asarray(Image.open(views[n]['value']).convert('RGB'),dtype=np.float32)/255 for n in ('original','positive','negative')]
-    return {n:float(np.sqrt(np.mean((arrays[0]-a)**2))) for n,a in zip(('positive','negative'),arrays[1:])}
+    load=lambda n:np.asarray(Image.open(views[n]['value']).convert('RGB'),dtype=np.float32)/255; x=load('original')
+    return {n:float(np.sqrt(np.mean((x-load(n))**2))) for n in views if n!='original'}
 
 def chart_edits(rows, folder, ident):
     """E7 controlled subset: only unique max and two-column numeric tables.
@@ -63,13 +63,18 @@ def chart_edits(rows, folder, ident):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
+    # negative: swap max and min (answer changes). irrelevant: swap min and the largest
+    # non-max value, a semantic edit of similar size that leaves the answer unchanged.
     alt=vals.copy(); i=int(vals.argmax()); j=int(vals.argmin()); alt[i],alt[j]=alt[j],alt[i]
+    rest=[int(x) for x in np.argsort(vals) if x!=i]; edits=[('original',vals,'#326ca8'),('positive',vals,'#b17f35'),('negative',alt,'#326ca8')]
+    if len(rest)>=2 and vals[rest[0]]!=vals[rest[-1]]:
+        irr=vals.copy(); irr[rest[0]],irr[rest[-1]]=irr[rest[-1]],irr[rest[0]]; edits.append(('irrelevant',irr,'#326ca8'))
     views={}
-    for name,v,color in [('original',vals,'#326ca8'),('positive',vals,'#b17f35'),('negative',alt,'#326ca8')]:
+    for name,v,color in edits:
         p=folder/f'{ident}-edit-{name}.png'
         fig,ax=plt.subplots(figsize=(6,4)); ax.bar(labels,v,color=color); ax.set_ylim(min(0,vals.min()*1.1),max(0,vals.max()*1.1)+1e-6); ax.tick_params(axis='x',rotation=35); fig.tight_layout(); fig.savefig(p,dpi=120); plt.close(fig)
         views[name]=image(p)
-    return {'views':views,'question':f'Which {rows[0][0]} has the highest {rows[0][1]}?','answers':{'original':[labels[i]],'positive':[labels[i]],'negative':[labels[j]]},'task':'argmax','origin':'deterministic source-table re-render', 'pixel_rmse':edit_magnitudes(views)}
+    return {'views':views,'question':f'Which {rows[0][0]} has the highest {rows[0][1]}?','answers':{'original':[labels[i]],'positive':[labels[i]],'negative':[labels[j]],**({'irrelevant':[labels[i]]} if 'irrelevant' in views else {})},'task':'argmax','origin':'deterministic source-table re-render', 'pixel_rmse':edit_magnitudes(views)}
 
 def chartqa(spec, folder):
     # Official ChartQA archive: split/png, split/tables, split/*_human.json, *_augmented.json.

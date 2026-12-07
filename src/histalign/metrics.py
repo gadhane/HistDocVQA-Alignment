@@ -3,8 +3,8 @@ No cross-coordinate-space comparison is required for geometry metrics.
 """
 from collections import Counter
 import numpy as np
-from scipy.spatial.distance import cdist, pdist, squareform
-from scipy.stats import spearmanr, rankdata
+from scipy.spatial.distance import pdist, squareform
+from scipy.stats import spearmanr
 from sklearn.preprocessing import normalize
 from sklearn.metrics import roc_auc_score
 from .util import digest
@@ -67,14 +67,50 @@ def alignment(K,L,k=10):
             'cknna':float(cknna),'cka':ratio(C,D) if valid else NAN,'debiased_cka':ratio(ucenter(K),ucenter(L)) if valid else NAN,
             'rsa':float(spearmanr(K[idx],L[idx]).statistic) if valid else NAN,'tie_rate_a':tie_rate(K,k),'tie_rate_b':tie_rate(L,k),'local':local if valid else np.full(n,np.nan)}
 
-def linear_alignment(x,y,k=10,standardized=False):
+def kernels(x,y,standardized=False):
+    """Paired kernels built once per population: cosine kernels (mNN, CKNNA, RSA) and
+    linear Gram matrices (CKA). Nulls and jackknife then only index these, O(N^2) per draw."""
     if standardized: x,y=standardize(x),standardize(y)
-    # mNN/RSA use cosine similarities; linear CKA uses raw dot-product Gram matrices.
-    m=alignment(cosine_kernel(x),cosine_kernel(y),k)
-    if m:
-        a=np.asarray(x,dtype=np.float64); b=np.asarray(y,dtype=np.float64); K=a@a.T; L=b@b.T
-        m['cka']=ratio(center(K),center(L)); m['debiased_cka']=ratio(ucenter(K),ucenter(L))
+    a=np.asarray(x,dtype=np.float64); b=np.asarray(y,dtype=np.float64)
+    return cosine_kernel(a),cosine_kernel(b),a@a.T,b@b.T
+
+def kernel_alignment(K,L,G=None,H=None,k=10):
+    """alignment() plus linear CKA from Gram matrices; without them CKA stays kernel-based."""
+    m=alignment(K,L,k)
+    if m and G is not None: m['cka']=ratio(center(G),center(H)); m['debiased_cka']=ratio(ucenter(G),ucenter(H))
     return m
+
+def permuted_alignment(x,y,perms,k=10,standardized=False):
+    """Alignment of x with y[p] for each permutation p (shuffled-pairing null draws)."""
+    K,L,G,H=kernels(x,y,standardized); out=[]
+    for p in perms:
+        ix=np.ix_(p,p); out.append(kernel_alignment(K,L[ix],G,H[ix],k))
+    return out
+
+def linear_alignment(x,y,k=10,standardized=False):
+    return kernel_alignment(*kernels(x,y,standardized),k)
+
+JACKKNIFE_METRICS=('cknna','cka','debiased_cka','rsa')
+
+def jackknife(K,L,G,H,groups,k=10,blocks=20,seed=42):
+    """Grouped delete-a-block jackknife over sources: SE and normal 95% CI for the smooth
+    global metrics. Whole sources are deleted, never duplicated: a bootstrap would add
+    duplicate points that become each other's neighbours and inflate kernel similarity.
+    mNN is excluded (not smooth in the sample); it keeps its source-bootstrap CI.
+    """
+    keys=np.unique(groups); B=min(blocks,len(keys))
+    full=kernel_alignment(K,L,G,H,k)
+    if B<2 or not full: return {}
+    block=dict(zip(keys,np.random.default_rng(seed).permutation(len(keys))%B)); bid=np.array([block[g] for g in groups]); est=[]
+    for b in range(B):
+        keep=np.flatnonzero(bid!=b); ix=np.ix_(keep,keep)
+        est.append(kernel_alignment(K[ix],L[ix],None if G is None else G[ix],None if H is None else H[ix],k))
+    out={}
+    for name in JACKKNIFE_METRICS:
+        v=np.array([m.get(name,NAN) for m in est],float)
+        if np.isfinite(v).all() and np.isfinite(full.get(name,NAN)):
+            se=float(np.sqrt((B-1)/B*((v-v.mean())**2).sum())); out.update({name+'_se':se,name+'_ci_low':full[name]-1.96*se,name+'_ci_high':full[name]+1.96*se})
+    return out
 
 def gallery_overlap(x,y,gx,gy,k):
     """Per-query local alignment against a fixed, independent gallery."""

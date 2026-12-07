@@ -12,6 +12,11 @@ gallery_sizes:
 - 500
 - 1000
 permutations: 10
+null_permutations: 50
+gallery_draws: 3
+min_stratum: 30
+jackknife_blocks: 20
+min_incremental: 20
 bootstrap: 300
 primary_readout: last
 layer_fraction: 0.5
