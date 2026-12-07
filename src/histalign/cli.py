@@ -3,6 +3,7 @@ Use distinct CUDA devices and model filters to parallelize independent workers.
 """
 import argparse
 import logging
+import os
 import platform
 import subprocess
 import sys
@@ -10,6 +11,9 @@ import time
 from pathlib import Path
 from importlib.metadata import version,PackageNotFoundError
 import yaml
+# Shared Hugging Face cache (projects/hf_cache) unless HF_HOME is set; must precede any HF import.
+_shared=Path(__file__).resolve().parents[3]/'hf_cache'
+if _shared.is_dir(): os.environ.setdefault('HF_HOME',str(_shared))
 from .util import LOG, read_jsonl, write_json, digest, filehash
 from .data import prepare
 from .cache import Cache,plan,extract,identity

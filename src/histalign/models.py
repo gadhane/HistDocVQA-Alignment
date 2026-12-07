@@ -10,7 +10,7 @@ SUFFIX='Represent the information above.'
 ANSWER_SUFFIX='Answer briefly using only the provided information. If unavailable, say unknown.'
 # Bump MASK_VERSION whenever token masking, pooling or recorded metadata changes. Prompt text is hashed
 # directly, so editing a suffix also invalidates cached features (see Cache.key).
-MASK_VERSION=2
+MASK_VERSION=3
 PROMPT_VERSION=digest([SUFFIX,ANSWER_SUFFIX,MASK_VERSION])[:16]
 
 def prompt(view, q=None):
@@ -110,10 +110,13 @@ class HFVLM:
         def locate(s):
             if not s:return []
             if getattr(tok,'is_fast',False):
-                enc=tok(self._chat,add_special_tokens=False,return_offsets_mapping=True)
-                if enc['input_ids']==ids:
-                    start=self._chat.rfind(s); end=start+len(s)
-                    if start>=0:return [i for i,(a,b) in enumerate(enc['offset_mapping']) if b>a and b>start and a<end]
+                # The processor expands each image placeholder into many tokens, so the
+                # re-tokenized chat is shorter than ids. Text after the image is aligned from
+                # the end (shift) and accepted only if the whole tail matches exactly.
+                enc=tok(self._chat,add_special_tokens=False,return_offsets_mapping=True); e=enc['input_ids']
+                start=self._chat.rfind(s); end=start+len(s); shift=len(ids)-len(e)
+                hits=[i for i,(a,b) in enumerate(enc['offset_mapping']) if b>a and b>start and a<end] if start>=0 else []
+                if hits and shift>=0 and e[hits[0]:]==ids[hits[0]+shift:]: return [i+shift for i in hits]
             for candidate in (s,' '+s,'\n'+s):
                 target=tok.encode(candidate,add_special_tokens=False)
                 if not target: continue

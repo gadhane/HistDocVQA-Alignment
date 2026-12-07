@@ -76,23 +76,39 @@ def chart_edits(rows, folder, ident):
         views[name]=image(p)
     return {'views':views,'question':f'Which {rows[0][0]} has the highest {rows[0][1]}?','answers':{'original':[labels[i]],'positive':[labels[i]],'negative':[labels[j]],**({'irrelevant':[labels[i]]} if 'irrelevant' in views else {})},'task':'argmax','origin':'deterministic source-table re-render', 'pixel_rmse':edit_magnitudes(views)}
 
+def chart_family(name):
+    """ChartQA source: Pew (numeric file names), Statista two_col / multi_col, or OECD."""
+    return 'pew' if name[0].isdigit() else 'oecd' if name.startswith('OECD') else '_'.join(name.split('_')[:2])
+
+def balanced(names, key, seed):
+    """Seeded shuffle inside each group, then round-robin across groups, so any prefix
+    (prepare() stops at `limit`) covers every group equally until a small one runs out."""
+    groups=defaultdict(list)
+    for n in sorted(names): groups[key(n)].append(n)
+    rng=np.random.default_rng(seed); order=[list(rng.permutation(groups[g])) for g in sorted(groups)]
+    return [n for row in zip(*[o+[None]*(max(map(len,order))-len(o)) for o in order]) for n in row if n is not None]
+
 def chartqa(spec, folder):
     # Official ChartQA archive: split/png, split/tables, split/*_human.json, *_augmented.json.
+    # Human-written questions come first (they are the harder, reported subset); charts are
+    # drawn by balanced() over source families unless `sample: sorted` is given.
     root=Path(spec['root']); base=root/spec.get('split','test'); qs=defaultdict(list)
-    files=sorted(base.glob('*.json'))
+    files=sorted(base.glob('*.json'),key=lambda f:('human' not in f.stem,f.name))
     for path in files:
         if not any(t in path.stem for t in ('human','augmented')): continue
         for i,r in enumerate(read_json(path)):
-            qs[r['imgname']].append(question(f'{path.stem}:{i}',r['query'],r['label'],r.get('type','unknown')))
+            # Task = question origin (human / augmented), ChartQA's own reporting split.
+            qs[r['imgname']].append(question(f'{path.stem}:{i}',r['query'],r['label'],r.get('type',path.stem.split('_')[-1])))
     if not qs: raise ValueError(f'No ChartQA QA annotations found in {base}')
-    for name,questions in sorted(qs.items()):
-        p=base/'png'/name; t=base/'tables'/(Path(name).stem+'.csv')
+    names=sorted(qs) if spec.get('sample')=='sorted' else balanced(qs,chart_family,spec.get('seed',0))
+    for name in names:
+        questions=qs[name]; p=base/'png'/name; t=base/'tables'/(Path(name).stem+'.csv')
         if not (p.exists() and t.exists()): LOG.warning('Missing matched chart/table %s',name); continue
         rows=list(csv.reader(t.open(encoding='utf-8-sig')))
         if len(rows)<2: continue
         ident=digest(name)[:16]; views={'visual':image(p),**table_views(rows,folder,ident)}
         # Original QA sufficiency is not assumed for every chart/table question.
-        yield instance(name,name,views,questions,table_refs(rows),perturbation=chart_edits(rows,folder,ident),stratum=f'{len(rows[0])}-columns')
+        yield instance(name,name,views,questions,table_refs(rows),perturbation=chart_edits(rows,folder,ident),stratum=f'{len(rows[0])}-columns',family=chart_family(name))
 
 def gqa(spec, folder):
     graphs=read_json(spec['graphs']); qs=defaultdict(list)
@@ -210,7 +226,7 @@ def prepare(spec, out, seed):
     """Validate source IDs, split by source, preserve all view provenance."""
     folder=Path(out)/spec['name']; folder.mkdir(parents=True,exist_ok=True)
     rows=[]; seen=set(); limit=spec.get('limit',1000)
-    for r in ADAPTERS[spec['adapter']](spec,folder):
+    for r in ADAPTERS[spec['adapter']]({'seed':seed,**spec},folder):
         if r['id'] in seen: raise ValueError(f'Duplicate instance {r["id"]}')
         seen.add(r['id']); r['dataset']=spec['name']; r['source']=str(r['source']); r['split']=source_split(r['source'],seed)
         if not r['views']: continue

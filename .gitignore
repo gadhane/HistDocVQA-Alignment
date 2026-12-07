@@ -42,3 +42,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Shared across projects: symlink to ../datasets (the "datasets/" rule only matches real directories)
+datasets

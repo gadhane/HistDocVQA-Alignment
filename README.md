@@ -15,6 +15,31 @@ uv run histalign --help
 
 Select a PyTorch build compatible with your GPU/CUDA driver before running. See https://docs.astral.sh/uv/guides/integration/pytorch/ for site-specific CUDA index configuration. `uv sync` generates a local `uv.lock`; retain it with your research run. The archive has no model weights, copyrighted datasets or pre-generated research results.
 
+### Shared folders
+
+The environment (`.venv`) is per project. Datasets and model weights are shared by all projects under `projects/`:
+
+```
+projects/
+├── datasets -> /data/storage/users/gereziherw/datasets   # every downloaded dataset goes here
+│   ├── ChartQA  -> /data/storage/datasets/ChartQA        # lab copies: linked, read-only
+│   └── MPdocvqa -> /data/storage/datasets/MPdocvqa
+├── hf_cache -> /data/storage/users/gereziherw/hf_cache   # Hugging Face cache (HF_HOME)
+└── HistDocVQA-Alignment/
+    └── datasets -> ../datasets   # config paths like datasets/ChartQA/... resolve through it
+```
+
+Large data lives on `/data/storage` (the `/data/151-2` disk is nearly full); `projects/` only holds links.
+Use a lab copy from `/data/storage/datasets/` by linking it into `datasets/` rather than duplicating it.
+
+Point Hugging Face at the shared cache (add to `~/.bashrc`):
+
+```bash
+export HF_HOME=/data/151-2/users/gerry/projects/hf_cache
+```
+
+For a new project, link the shared datasets once: `ln -s ../datasets datasets` and add `datasets` to its `.gitignore`.
+
 ## 2. Verify the software locally (no GPU or model downloads)
 
 ```bash
@@ -27,7 +52,7 @@ The synthetic charts and mock models are **software fixtures only**, never scien
 
 ## 3. Prepare real datasets
 
-Obtain the official/licensed releases, extract them locally, and edit paths in `configs/research.yaml`. Run from the project root. Only select datasets you have. The following commands do not train models.
+Download the official/licensed releases into the shared `projects/datasets/` folder (seen here as `datasets/`), and edit paths in `configs/research.yaml` if a release uses a different layout. Run from the project root. Only select datasets you have. The following commands do not train models.
 
 | Dataset/config name | Obtain data / prepare input |
 |---|---|

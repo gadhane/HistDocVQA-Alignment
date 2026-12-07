@@ -101,3 +101,16 @@ def test_chartqa_adapter(tmp_path):
     # Irrelevant edit swaps min (A) and the largest non-max (C): data changes, answer stays B.
     p=rows[0]['perturbation']; assert p['answers']['irrelevant']==['B'] and p['pixel_rmse']['irrelevant']>0
     assert rows[0]['views']['table']['value'].startswith('item,value')
+
+def test_balanced_sampling():
+    from histalign.data import balanced, chart_family
+    names=[f'{i:05d}.png' for i in range(10)]+[f'two_col_{i}.png' for i in range(10)]+['OECD_A_FRA.png']
+    s=balanced(names,chart_family,1)
+    assert sorted(s)==sorted(names) and s==balanced(names,chart_family,1)
+    assert {chart_family(n) for n in s[:3]}=={'pew','two_col','oecd'}
+
+def test_list_answers():
+    from histalign.behavior import evaluate
+    assert evaluate('2023 and 2017',['[2017, 2023]'])[0]==1
+    assert evaluate('2017',['[2017, 2023]'])[0]==0
+    assert evaluate('1,000',['1000'],numeric=True)[0]==1

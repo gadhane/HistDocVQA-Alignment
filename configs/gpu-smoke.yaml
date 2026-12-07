@@ -28,8 +28,9 @@ datasets:
 - name: chartqa
   adapter: chartqa
   root: datasets/ChartQA/ChartQA_Dataset
+  # charts drawn seeded and balanced over Pew / Statista two_col, multi_col / OECD; `sample: sorted` for file order
   split: test
-  limit: 12
+  limit: 40   # enough for E3 (>=4 analysis rows) and E4 (dev + test) to produce output
   questions_per_instance: 1
   analysis:
     numeric_tolerance: true

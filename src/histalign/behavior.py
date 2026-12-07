@@ -12,9 +12,25 @@ def number(x):
     try: return float(s.rstrip('%')),s.endswith('%')
     except ValueError: return None
 
+def items(ref,answer):
+    """Split a bracketed list reference ('[Gambia, Niger]', as in ChartQA) and an answer
+    into items. Answers split on ';', ' and ', '&' or ', ' (comma+space keeps '1,000' whole)."""
+    r=[x.strip() for x in norm(ref)[1:-1].split(',') if x.strip()]
+    a=[x.strip() for x in re.split(r';|\band\b|&|,\s',norm(answer).strip('[]')) if x.strip()]
+    return r,a
+
 def equal(a,b,numeric=False,tolerance=.05):
     if a is None or b is None: return False
     if norm(a)==norm(b): return True
+    if norm(b).startswith('[') and norm(b).endswith(']'):
+        # List reference: same number of items, matched in any order.
+        r,left=items(b,a)
+        if len(r)!=len(left) or len(r)<2: return False
+        for x in r:
+            hit=next((y for y in left if equal(y,x,numeric,tolerance)),None)
+            if hit is None: return False
+            left.remove(hit)
+        return True
     x,y=number(a),number(b)
     if numeric and x and y and x[1]==y[1]: return abs(x[0]-y[0])<=tolerance*abs(y[0])+1e-8
     return False
