@@ -193,10 +193,19 @@ class Encoder:
     def extract(self,view,q,generate):
         if not view or q: raise ValueError('Independent encoders are content-only')
         if self.spec['backend']=='vision_encoder': b=self.proc(images=Image.open(view['value']).convert('RGB'),return_tensors='pt')
+        elif self.spec.get('max_length'):
+            # Fixed-length text towers (SigLIP: padded to 64 tokens in training); truncation recorded.
+            n=len(self.proc(view['value'])['input_ids'])
+            b=self.proc(view['value'],return_tensors='pt',padding='max_length',truncation=True,max_length=self.spec['max_length'])
         else: b=self.proc(view['value'],return_tensors='pt',truncation=False)
         b=b.to(self.device)
         with self.torch.inference_mode():
             model=self.model
+            if self.spec.get('pooling')=='features':
+                # Joint image–text space of a contrastive model (projection heads), not tower internals.
+                f=model.get_image_features(**b) if self.spec['backend']=='vision_encoder' else model.get_text_features(**b)
+                z=f[0].float().cpu().numpy(); tokens=n if self.spec.get('max_length') and self.spec['backend']=='text_encoder' else None
+                return {'encoder:0:content':z},{'answer':None,'tokens':tokens,'truncated':bool(tokens and tokens>self.spec['max_length']),'confidence':None,'depth':0}
             if self.spec['backend']=='vision_encoder' and hasattr(model,'vision_model'): model=model.vision_model
             out=model(**b); h=out.last_hidden_state[0].float()
             if self.spec['backend']=='text_encoder':

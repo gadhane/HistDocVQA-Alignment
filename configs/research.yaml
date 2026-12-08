@@ -41,6 +41,9 @@ models:
   - {name: siglip2, backend: vision_encoder, id: google/siglip2-base-patch16-224, device: cuda}
   - {name: dinov3, backend: vision_encoder, id: facebook/dinov3-vits16-pretrain-lvd1689m, device: cuda}
   - {name: bge-m3, backend: text_encoder, id: BAAI/bge-m3, device: cuda}
+  # Jointly trained pair: SigLIP2 image and text through its own projection heads (shared space).
+  - {name: siglip2-joint-image, backend: vision_encoder, id: google/siglip2-base-patch16-224, pooling: features, device: cuda}
+  - {name: siglip2-joint-text, backend: text_encoder, id: google/siglip2-base-patch16-224, pooling: features, max_length: 64, device: cuda}
 datasets:
   - name: chartqa
     adapter: chartqa
