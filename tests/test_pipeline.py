@@ -65,7 +65,7 @@ def test_answer():
     assert evaluate('40',['41'],True)[0]==1
     assert evaluate('40',['41'],False)[0]==0
     assert anls('cat','cat')==1
-    assert not equal('20%','20',True)
+    assert equal('20%','20',True)  # relaxed accuracy ignores '%' (ChartQA gold has no units)
     assert not equal('-3','3',True)
 
 
@@ -114,3 +114,17 @@ def test_list_answers():
     assert evaluate('2023 and 2017',['[2017, 2023]'])[0]==1
     assert evaluate('2017',['[2017, 2023]'])[0]==0
     assert evaluate('1,000',['1000'],numeric=True)[0]==1
+
+def test_relaxed_and_contains_scoring():
+    from histalign.behavior import evaluate, contains
+    relaxed=lambda a,r:evaluate(a,[r],True)[0]
+    # Relaxed accuracy: ±5% on numbers, '%', currency and unit words ignored.
+    assert relaxed('5.45%','5.45') and relaxed('68.08 million','68.08') and relaxed('$1,200','1200') and relaxed('104','100') and relaxed('124.65 billion U.S. dollars','124.65') and relaxed('2015*','2015')
+    assert not relaxed('106','100') and not relaxed('The value is 13942.','13942') and not relaxed('Islands','Solomon Islands')
+    assert evaluate('5.45%',['5.45'],False)[0]==0  # strict mode unchanged
+    # Contains: gold stated in a sentence; exact numeric value, whole words, yes/no first.
+    assert contains('The value shown for cocaine is 13942.',['13942'],True)==1
+    assert contains('Solomon Islands received the highest aid',['Solomon Islands'],True)==1
+    assert contains('Yes, it is',['Yes'],True)==1 and contains('It is not yes',['Yes'],True)==0
+    assert contains('In 2017 it was 45',['46'],True)==0 and contains('Islands',['Solomon Islands'],True)==0
+    assert contains('Niger, then Gambia',['[Gambia, Niger]'],True)==1 and contains(None,['1'])is None

@@ -21,7 +21,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from .metrics import alignment, kernel_alignment, kernels, jackknife, linear_alignment, permuted_alignment, reference_kernel, cosine_kernel, gallery_overlap, auc
-from .behavior import evaluate, equal, final_answer, edit_distance, norm, number
+from .behavior import evaluate, contains, equal, final_answer, edit_distance, norm, number
 from .util import bootstrap, LOG, write_json, digest
 
 NULL_METRICS=('mnn','cknna','cka','rsa')
@@ -326,9 +326,9 @@ class Experiments:
         for r in self.qrows:
             for v in self.views+['question']:
                 meta=self.s.metadata(r['id'],v,'question_only' if v=='question' else 'qa',r['qid']); a=meta.get('answer'); correct,score=evaluate(a,r['q']['answers'],self.numeric)
-                if correct is not None: perf.append({'id':r['id'],'source':r['source'],'qid':r['qid'],'split':r['split'],'view':v,'task':r['q'].get('task'),'correct':correct,'anls':score,'answer':a,'final_answer':final_answer(a),'truncated':meta.get('answer_may_be_truncated'),'tokens':meta.get('tokens'),'cer':min(edit_distance(final_answer(a),ref)/max(1,len(norm(ref))) for ref in r['q']['answers']) if r['q'].get('task')=='transcription' else None})
+                if correct is not None: perf.append({'id':r['id'],'source':r['source'],'qid':r['qid'],'split':r['split'],'view':v,'task':r['q'].get('task'),'correct':correct,'correct_contains':contains(a,r['q']['answers'],self.numeric),'anls':score,'answer':a,'final_answer':final_answer(a),'truncated':meta.get('answer_may_be_truncated'),'tokens':meta.get('tokens'),'cer':min(edit_distance(final_answer(a),ref)/max(1,len(norm(ref))) for ref in r['q']['answers']) if r['q'].get('task')=='transcription' else None})
         p=self.write('E4_answers',perf)
-        if not p.empty:self.write('E4_accuracy',p.groupby(['split','view','task'],dropna=False).agg(n=('correct','size'),accuracy=('correct','mean'),anls=('anls','mean'),cer=('cer','mean'),truncated=('truncated','mean')).reset_index())
+        if not p.empty:self.write('E4_accuracy',p.groupby(['split','view','task'],dropna=False).agg(n=('correct','size'),accuracy=('correct','mean'),accuracy_contains=('correct_contains','mean'),anls=('anls','mean'),cer=('cer','mean'),truncated=('truncated','mean')).reset_index())
         self.write('E4_dev_layers',self.E4_layers(tasks))
         # Dev samples fit the incremental-value model; every reported association uses test only.
         for a,b,task,split in [(a,b,t,s) for a,b in combinations(self.views,2) for t in tasks for s in ('dev','test')]:
@@ -342,7 +342,7 @@ class Experiments:
                 # Only known task-equivalent pairs support confirmatory consistency.
                 sufficient={a,b}<=set(q.get('sufficient',[])); insufficient=bool({a,b}&set(q.get('insufficient',[])))
                 cosine=float(np.dot(x[i],y[i])/(np.linalg.norm(x[i])*np.linalg.norm(y[i])+1e-12)) if x.shape[1]==y.shape[1] else np.nan
-                records.append({'id':r['id'],'qid':r['qid'],'source':r['source'],'split':split,'task':task,'view_a':a,'view_b':b,'alignment':scores[i],'gallery_n':gallery_n,'correct_a':ca,'correct_b':cb,'anls_a':sa,'anls_b':sb,'consistency':int(equal(final_answer(ma['answer']),final_answer(mb['answer']),self.numeric)),'sufficiency':'sufficient' if sufficient else 'insufficient' if insufficient else 'unknown','question_only_correct':cq,'confidence':ma.get('confidence'),'answer_first_prob':ma.get('answer_first_prob'),'answer_logprob':ma.get('answer_logprob'),'tokens':ma.get('tokens'),'pixels':sum(w*h for w,h in ma.get('image_size') or []) or None,'truncated_a':ma.get('answer_may_be_truncated'),'truncated_b':mb.get('answer_may_be_truncated'),'cosine':cosine,'reference_correct':cb,'ocr_quality':q.get('ocr_quality'),'question_length':len(q['text'].split()),'document_length':len(r['views'][a]['value']) if r['views'][a]['kind']=='text' else None})
+                records.append({'id':r['id'],'qid':r['qid'],'source':r['source'],'split':split,'task':task,'view_a':a,'view_b':b,'alignment':scores[i],'gallery_n':gallery_n,'correct_a':ca,'correct_b':cb,'correct_a_contains':contains(ma.get('answer'),q['answers'],self.numeric),'correct_b_contains':contains(mb.get('answer'),q['answers'],self.numeric),'anls_a':sa,'anls_b':sb,'consistency':int(equal(final_answer(ma['answer']),final_answer(mb['answer']),self.numeric)),'sufficiency':'sufficient' if sufficient else 'insufficient' if insufficient else 'unknown','question_only_correct':cq,'confidence':ma.get('confidence'),'answer_first_prob':ma.get('answer_first_prob'),'answer_logprob':ma.get('answer_logprob'),'tokens':ma.get('tokens'),'pixels':sum(w*h for w,h in ma.get('image_size') or []) or None,'truncated_a':ma.get('answer_may_be_truncated'),'truncated_b':mb.get('answer_may_be_truncated'),'cosine':cosine,'reference_correct':cb,'ocr_quality':q.get('ocr_quality'),'question_length':len(q['text'].split()),'document_length':len(r['views'][a]['value']) if r['views'][a]['kind']=='text' else None})
         df=self.write('E4_samples',records); summary=[]; bins=[]; consistency=[]
         if not df.empty:
             self.write('E4_incremental',self.incremental(df))
@@ -350,14 +350,15 @@ class Experiments:
                 # Consistency and correctness are distinct: consistent-but-wrong is its own outcome.
                 cons=g.consistency==1; wrong=(g.correct_a==0)&(g.correct_b==0)
                 consistency.append(dict(view_a=a,view_b=b,task=t,sufficiency=suff,n=len(g),sources=g.source.nunique(),consistent=cons.mean(),both_correct=((g.correct_a==1)&(g.correct_b==1)).mean(),consistent_wrong=(cons&wrong).mean(),inconsistent=(~cons).mean()))
-                for outcome in ('correct_a','correct_b','consistency'):
+                # *_contains: sensitivity outcome (gold stated inside a sentence answer).
+                for outcome in ('correct_a','correct_b','consistency','correct_a_contains','correct_b_contains'):
                     if outcome=='consistency' and suff=='insufficient':continue
                     g2=g[np.isfinite(g.alignment)].copy(); yy=g2[outcome].to_numpy(); score=g2.alignment.to_numpy(); vals=np.column_stack([yy,score]); ci=bootstrap(vals,g2.source,lambda z:auc(z[:,0],z[:,1]),self.repeats,self.seed) if len(g2) else [np.nan,np.nan]
                     a_=auc(yy,score)
                     # Effect size: Cliff's delta = 2·AUROC − 1, plus group means of alignment.
                     row=dict(view_a=a,view_b=b,task=t,sufficiency=suff,outcome=outcome,n=len(g2),sources=g2.source.nunique(),auroc=a_,ci_low=ci[0],ci_high=ci[1],cliffs_delta=2*a_-1,mean_alignment_pos=score[yy==1].mean() if (yy==1).any() else np.nan,mean_alignment_neg=score[yy==0].mean() if (yy==0).any() else np.nan)
                     for base in PROSPECTIVE+RETROSPECTIVE:
-                        if base=='reference_correct' and outcome!='correct_a':continue # no target leakage baseline
+                        if base=='reference_correct' and not outcome.startswith('correct_a'):continue # no target leakage baseline
                         base_score=pd.to_numeric(g2[base],errors='coerce').to_numpy(float)
                         row[('auc_pro_' if base in PROSPECTIVE else 'auc_retro_')+base]=auc(yy,base_score)
                         valid=np.isfinite(base_score)&np.isfinite(score)

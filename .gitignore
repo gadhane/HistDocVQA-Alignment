@@ -13,7 +13,7 @@
 
 # Datasets and experiment outputs
 /data/
-work/
+work
 datasets/
 /output/
 /outputs/
