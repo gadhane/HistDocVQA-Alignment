@@ -14,6 +14,7 @@ bootstrap: 300
 primary_readout: last
 layer_fraction: 0.5
 analysis_splits: [explore, dev]
+e7_splits: [explore, dev, gallery, test]  # E7 has no tuning step; uses all 181 edited charts
 models:
   - &vlm
     name: qwen3-4b-instruct

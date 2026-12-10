@@ -412,7 +412,9 @@ class Experiments:
         def dist(a,b):return float(1-np.dot(a,b)/(np.linalg.norm(a)*np.linalg.norm(b)+1e-12))
         def same(a,b):return equal(final_answer(a),final_answer(b),self.numeric)
         def rank(far,near):return float(far>near)+.5*float(far==near)
-        for r in self.analysis_rows:
+        # E7 selects nothing on these rows (fixed edits, no tuning), so it may use every split.
+        splits=self.cfg.get('e7_splits'); rows=[r for r in self.rows if r['split'] in splits] if splits else self.analysis_rows
+        for r in rows:
             p=r.get('perturbation')
             if not p:continue
             names=['original']+[n for n in edits if n in p['views']]
