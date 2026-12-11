@@ -81,7 +81,7 @@ datasets:
     analysis: {numeric_tolerance: true}
   - name: tabmwp
     adapter: tabmwp
-    path: datasets/TabMWP/problems_test.json
+    path: datasets/TabMWP/problems_test1k.json  # official TabMWP 1k test subset
     limit: 1000
     analysis: {numeric_tolerance: true}
   - name: historical-record-export
